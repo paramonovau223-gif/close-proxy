@@ -1,0 +1,71 @@
+name: Build Solana Program
+on: [push]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Rust
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+      - name: Install Solana CLI
+        run: |
+          sh -c "$(curl -sSfL https://release.solana.com/stable/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> $GITHUB_PATH
+      - name: Build program
+        run: |
+          cargo new close-proxy --lib
+          cd close-proxy
+          echo '[package]
+          name = "close-proxy"
+          version = "0.1.0"
+          edition = "2021"
+
+          [lib]
+          crate-type = ["cdylib", "lib"]
+
+          [dependencies]
+          solana-program = "1.18"' > Cargo.toml
+          cat > src/lib.rs << 'EOF'
+          use solana_program::{
+              account_info::{next_account_info, AccountInfo},
+              entrypoint,
+              entrypoint::ProgramResult,
+              pubkey::Pubkey,
+          };
+
+          entrypoint!(process_instruction);
+
+          pub fn process_instruction(
+              _program_id: &Pubkey,
+              accounts: &[AccountInfo],
+              _instruction_data: &[u8],
+          ) -> ProgramResult {
+              let accounts_iter = &mut accounts.iter();
+              let program_account = next_account_info(accounts_iter)?;
+              let programdata_account = next_account_info(accounts_iter)?;
+              let destination = next_account_info(accounts_iter)?;
+
+              let close_ix = solana_program::loader_upgradeable_instruction::close(
+                  programdata_account.key,
+                  destination.key,
+                  program_account.key,
+              )?;
+
+              solana_program::program::invoke_signed(
+                  &close_ix,
+                  &[program_account.clone(), programdata_account.clone(), destination.clone()],
+                  &[],
+              )?;
+
+              Ok(())
+          }
+          EOF
+          cargo build-sbf --release
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: program
+          path: close-proxy/target/deploy/*.so
